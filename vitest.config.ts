@@ -10,20 +10,14 @@ export default defineConfig(({ mode }) => ({
     environment: "node",
     include: ["src/**/*.test.ts", "tests/**/*.test.ts"],
 
-    // every test file shares one Postgres database
+    // Keep tests sequential while sharing Redis infrastructure.
     fileParallelism: false,
 
-    // undo vi.spyOn() between tests
+    // Undo vi.spyOn() between tests.
     restoreMocks: true,
 
-    // runs once: applies migrations to the test database
-    globalSetup: ["./tests/global-setup.ts"],
-    // runs before every test file: disables rate limiting
-    setupFiles: ["./tests/setup.ts"],
-
-    // "" prefix = expose ALL variables, not just VITE_*.
-    // Loads .env, .env.local, .env.test, .env.test.local (later files win),
-    // and real process.env values (e.g. CI) win over every file.
+    // Load .env, .env.local, .env.test, .env.test.local.
+    // Real process.env values take precedence.
     env: loadEnv(mode, process.cwd(), ""),
   },
 }));

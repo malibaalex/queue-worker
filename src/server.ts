@@ -1,34 +1,51 @@
-import { prisma } from "@/core/database/db.js";
-import App from "./app/app.js";
-import routes from "./app/routes/index.js";
-import logger from "@/core/utils/utils-logger.js";
+import "dotenv/config";
+import { createServer } from "node:http";
 
-const server = new App(routes).listen();
+import { createApp } from "./app/app.js";
+
+const PORT = Number(process.env.PORT ?? 3000);
+
+const app = createApp();
+const server = createServer(app);
 
 let closing = false;
 
-const shutdown = (reason: string, exitCode = 0): void => {
+const shutdown = (signal: string): void => {
   if (closing) return;
+
   closing = true;
-  logger.info({ reason }, "shutting down");
+  console.info(`Received ${signal}. Shutting down...`);
 
-  // Hard stop if connections refuse to close.
-  setTimeout(() => process.exit(1), 10_000).unref();
+  const forceShutdown = setTimeout(() => {
+    console.error("Forced shutdown: server did not close in time.");
+    process.exit(1);
+  }, 10_000);
 
-  server.close(async () => {
-    await prisma.$disconnect();
-    process.exit(exitCode);
+  forceShutdown.unref();
+
+  server.close((error) => {
+    clearTimeout(forceShutdown);
+
+    if (error) {
+      console.error("Failed to close server:", error);
+      process.exit(1);
+    }
+
+    console.info("HTTP server closed.");
+    process.exit(0);
   });
+
   server.closeIdleConnections();
 };
 
+server.listen(PORT, () => {
+  console.info(`Server listening on port ${PORT}`);
+});
+
+server.on("error", (error) => {
+  console.error("Server failed to start:", error);
+  process.exit(1);
+});
+
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 process.on("SIGINT", () => shutdown("SIGINT"));
-process.on("unhandledRejection", (error) => {
-  logger.fatal({ err: error }, "unhandledRejection");
-  shutdown("unhandledRejection", 1);
-});
-process.on("uncaughtException", (error) => {
-  logger.fatal({ err: error }, "uncaughtException");
-  shutdown("uncaughtException", 1);
-});
