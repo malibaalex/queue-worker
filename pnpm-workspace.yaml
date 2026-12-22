@@ -1,0 +1,9 @@
+allowBuilds:
+  "@prisma/engines": true
+  esbuild: true
+  prisma: true
+
+overrides:
+  effect: ">=3.22.1 <4.0.0"
+  tar: ">=8.0.0"
+  minimatch: ">=11.0.8"
