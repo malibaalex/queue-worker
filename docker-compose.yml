@@ -1,20 +1,4 @@
 services:
-  app:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    container_name: queue_worker_app
-    environment:
-      NODE_ENV: production
-      PORT: 3000
-      REDIS_HOST: redis
-      REDIS_PORT: 6379
-    ports:
-      - "3000:3000"
-    depends_on:
-      redis:
-        condition: service_healthy
-
   redis:
     image: redis:7-alpine
     container_name: queue_worker_redis
