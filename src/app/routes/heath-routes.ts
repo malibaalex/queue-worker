@@ -9,7 +9,7 @@ router.get("/health", async (_req: Request, res: Response) => {
 
     return res.status(200).json({
       status: "ok",
-      redis: "Connected",
+      redis: "connected",
     });
   } catch {
     return res.status(503).json({
