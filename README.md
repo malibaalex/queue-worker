@@ -1,4 +1,4 @@
-# queue-worker
+# Queue Worker
 
 A minimal Express 5 + TypeScript + BullMQ + Redis project demonstrating background job processing.
 
@@ -10,16 +10,16 @@ The goal is to understand the job lifecycle: enqueueing, processing, retries, fa
 
 ## Contents
 
-[Requirements](#requirements) ·
-[Quick start](#quick-start) ·
-[Environment](#environment) ·
-[Docker](#docker) ·
-[API](#api) ·
-[Job lifecycle](#job-lifecycle) ·
-[Project structure](#project-structure) ·
-[Tests](#tests) ·
-[Scripts](#scripts) ·
-[Not included](#not-included)
+- [Requirements](#requirements)
+- [Quick start](#quick-start)
+- [Environment](#environment)
+- [Docker](#docker)
+- [API](#api)
+- [Job lifecycle](#job-lifecycle)
+- [Project structure](#project-structure)
+- [Tests](#tests)
+- [Scripts](#scripts)
+- [Not included](#not-included)
 
 ## Requirements
 
@@ -41,35 +41,39 @@ Configure the environment:
 cp .env.example .env
 ```
 
-Start Redis and the application:
+Start Redis:
 
 ```bash
-docker compose up --build
+docker compose up -d
 ```
 
-The application listens on port `3000` by default.
+Start the application locally:
 
-Check that the application and Redis are running:
+```bash
+pnpm dev
+```
+
+The Express application listens on port `3000` by default. The worker runs alongside the application and processes jobs from Redis.
+
+Check Redis connectivity:
 
 ```bash
 curl http://localhost:3000/health
-
-curl http://localhost:3000/health/redis
 ```
 
-Submit the five demonstration jobs:
+Submit a job:
 
 ```bash
-curl -X POST http://localhost:3000/jobs/demo
+curl -X POST http://localhost:3000/jobs \
+  -H "Content-Type: application/json" \
+  -d '{"message":"Hello from the queue","shouldFail":false}'
 ```
 
-Watch the application logs:
+Use the returned job ID to inspect its state:
 
 ```bash
-docker compose logs -f app
+curl http://localhost:3000/jobs/YOUR_JOB_ID
 ```
-
-You should observe four successful jobs and one poison message that eventually exhausts its attempts.
 
 ## Environment
 
@@ -82,8 +86,6 @@ Environment variables are loaded from `.env`.
 | `REDIS_HOST` | `localhost` | Redis hostname |
 | `REDIS_PORT` | `6379` | Redis port |
 
-Inside Docker Compose, the application connects to Redis using the service hostname `redis`, not `localhost`.
-
 Example `.env`:
 
 ```bash
@@ -93,37 +95,22 @@ REDIS_HOST=localhost
 REDIS_PORT=6379
 ```
 
+The application runs outside Docker, so it connects to Redis through `localhost`.
+
 ## Docker
 
-Docker Compose runs two services:
-
-1. `app`: Express producer and BullMQ worker.
-2. `redis`: Redis instance used by BullMQ.
+Docker Compose runs **Redis only**. Express and the BullMQ worker run locally using Node.js.
 
 ```yaml
 services:
-  app:
-    build: .
-    container_name: queue-worker-app
-    ports:
-      - "3000:3000"
-    environment:
-      NODE_ENV: development
-      PORT: 3000
-      REDIS_HOST: redis
-      REDIS_PORT: 6379
-    depends_on:
-      redis:
-        condition: service_healthy
-
   redis:
     image: redis:7-alpine
-    container_name: queue-worker-redis
+    container_name: queue_worker_redis
+    command: redis-server --appendonly yes
     ports:
       - "6379:6379"
     volumes:
       - redis_data:/data
-    command: redis-server --appendonly yes
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -136,17 +123,14 @@ volumes:
 
 | Service | Port | Responsibility |
 |---|---:|---|
-| `app` | 3000 | HTTP producer and background worker |
 | `redis` | 6379 | Queue storage and coordination |
+| Express + Worker | 3000 | HTTP producer and background processing, running locally |
 
 Useful commands:
 
 ```bash
-# Start both services
-docker compose up -d --build
-
-# Follow application logs
-docker compose logs -f app
+# Start Redis
+docker compose up -d
 
 # Inspect Redis logs
 docker compose logs -f redis
@@ -154,60 +138,109 @@ docker compose logs -f redis
 # Open a Redis CLI session
 docker compose exec redis redis-cli
 
-# Stop services (preserve Redis data)
+# Stop Redis (preserve data)
 docker compose down
 
-# Stop services and delete Redis data
+# Stop Redis and delete persisted data
 docker compose down -v
 ```
 
 ## API
 
-The HTTP API is deliberately small. Its responsibility is to accept requests and enqueue jobs.
+The HTTP API is deliberately small. Its responsibility is to accept requests, enqueue jobs, and expose their current state.
 
 ### Endpoints
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/health` | Check application availability |
-| GET | `/health/redis` | Check Redis connectivity |
-| POST | `/jobs/demo` | Submit five demonstration jobs |
+| GET | `/health` | Check Redis connectivity |
+| POST | `/jobs` | Submit a job |
+| GET | `/jobs/:id` | Inspect a job |
 
-### Health checks
-
-Check Express:
+### Health check
 
 ```bash
 curl http://localhost:3000/health
 ```
 
-Check Redis connectivity:
+Successful response (`200`):
 
-```bash
-curl http://localhost:3000/health/redis
+```json
+{
+  "status": "ok",
+  "redis": "connected"
+}
 ```
 
-The Redis endpoint should report an unsuccessful health result if Redis cannot be reached.
+If Redis cannot be reached, the endpoint returns `503 Service Unavailable`.
 
-### Submit demonstration jobs
+### Submit a job
 
 ```bash
-curl -X POST http://localhost:3000/jobs/demo
+curl -X POST http://localhost:3000/jobs \
+  -H "Content-Type: application/json" \
+  -d '{
+    "message": "Send welcome email",
+    "shouldFail": false
+  }'
 ```
 
-The producer adds five jobs to the same queue:
+Successful response (`202 Accepted`):
 
-| Job | Type | Expected result |
-|---|---|---|
-| Job 1 | Normal | Completed |
-| Job 2 | Normal | Completed |
-| Job 3 | Poison message | Failed after retries |
-| Job 4 | Normal | Completed |
-| Job 5 | Normal | Completed |
+```json
+{
+  "id": "1",
+  "state": "waiting",
+  "message": "Job accepted"
+}
+```
 
-The endpoint returns the created job IDs.
+The `message` field must be a non-empty string. The `shouldFail` field must be a boolean.
 
-The worker processes the jobs asynchronously. A successful HTTP response only confirms that the jobs were accepted for enqueueing, not that processing has finished.
+The `shouldFail` property is a demonstration switch used to simulate a poison message. It does not send an actual email.
+
+Invalid requests return `400 Bad Request`.
+
+### Inspect a job
+
+Use the ID returned by the submission endpoint:
+
+```bash
+curl http://localhost:3000/jobs/1
+```
+
+Example response:
+
+```json
+{
+  "id": "1",
+  "state": "waiting",
+  "attemptsMade": 0,
+  "data": {
+    "message": "Send welcome email",
+    "shouldFail": false
+  },
+  "result": null,
+  "failedReason": null
+}
+```
+
+The state and result depend on the job's progress. A job might already be active or completed by the time it is inspected.
+
+If the job does not exist, the endpoint returns `404 Not Found`.
+
+### Submit a poison job
+
+```bash
+curl -X POST http://localhost:3000/jobs \
+  -H "Content-Type: application/json" \
+  -d '{
+    "message": "Poison job",
+    "shouldFail": true
+  }'
+```
+
+The processor deliberately throws an error for this job. BullMQ handles the retries automatically.
 
 ## Job lifecycle
 
@@ -215,31 +248,31 @@ The central concept of this project is the lifecycle of a background job.
 
 ```text
              Producer
-                |
-                v
-             WAITING
-                |
-                v
-              ACTIVE
-                |
-          +-----+-----+
-          |           |
-       Success      Error
-          |           |
-          v           v
-      COMPLETED     DELAYED
-                      |
-                      v
-                    ACTIVE
-                      |
-                 Retry limit
-                   reached
-                      |
-                      v
-                    FAILED
-                      |
-                      v
-                 Logical DLQ
+                 |
+                 v
+              WAITING
+                 |
+                 v
+               ACTIVE
+                 |
+           +-----+-----+
+           |           |
+        Success       Error
+           |           |
+           v           v
+       COMPLETED     DELAYED
+                       |
+                       v
+                     ACTIVE
+                       |
+                  Retry limit
+                    reached
+                       |
+                       v
+                     FAILED
+                       |
+                       v
+                  Logical DLQ
 ```
 
 ### Job states
@@ -267,6 +300,7 @@ We configure four total attempts:
     type: "fixed",
     delay: 1000,
   },
+  removeOnFail: false,
 }
 ```
 
@@ -310,7 +344,7 @@ This exercise uses BullMQ's retained failed jobs as a **logical dead-letter queu
 
 When a job exhausts its configured attempts, it enters BullMQ's `failed` state.
 
-We retain failed jobs instead of automatically deleting them so they can be inspected.
+We retain failed jobs using `removeOnFail: false` so they can be inspected.
 
 A separate BullMQ DLQ would require another queue. That is deliberately outside this exercise.
 
@@ -319,20 +353,23 @@ A separate BullMQ DLQ would require another queue. That is deliberately outside 
 ```text
 queue-worker/
 ├── README.md
-├── Dockerfile
 ├── docker-compose.yml
 ├── package.json
 ├── pnpm-lock.yaml
 ├── tsconfig.json
+├── tsconfig.build.json
 ├── vitest.config.ts
 ├── .env
 ├── .env.example
+├── .env.test
+├── .env.test.example
 ├── .gitignore
 │
 ├── src/
 │   ├── server.ts
 │   ├── app/
 │   │   ├── app.ts
+│   │   ├── error-handler.ts
 │   │   └── routes/
 │   │       ├── health-routes.ts
 │   │       └── job-routes.ts
@@ -343,7 +380,7 @@ queue-worker/
 │   │   └── job-worker.ts
 │   └── jobs/
 │       ├── job-processor.ts
-│       └── job-types.ts
+│       └── job-type.ts
 │
 └── tests/
     ├── app.test.ts
@@ -359,13 +396,14 @@ queue-worker/
 |---|---|
 | `server.ts` | Starts the HTTP server and worker |
 | `app/app.ts` | Configures and exports the Express application |
-| `health-routes.ts` | Application and Redis health endpoints |
-| `job-routes.ts` | Job submission endpoint |
+| `app/error-handler.ts` | Handles application errors |
+| `health-routes.ts` | Redis health endpoint |
+| `job-routes.ts` | Job submission and inspection endpoints |
 | `config/redis.ts` | Redis connection configuration |
 | `queue/job-queue.ts` | BullMQ Queue instance and job creation |
 | `queue/job-worker.ts` | BullMQ Worker instance |
 | `jobs/job-processor.ts` | Processes jobs and handles poison messages |
-| `jobs/job-types.ts` | Shared job payload types |
+| `jobs/job-type.ts` | Shared job payload and result types |
 
 ### Architecture boundaries
 
@@ -388,17 +426,19 @@ We use:
 - **Supertest** for Express endpoint testing.
 - **Real Redis** for BullMQ lifecycle testing.
 
-We should not mock BullMQ in the lifecycle test. The purpose is to verify real queue behavior, including retries and failed-job retention.
+Endpoint tests mock external dependencies such as Redis and the queue. This allows us to test HTTP behavior without requiring a running Redis instance.
+
+The lifecycle test must use real BullMQ and Redis. We should not mock BullMQ in that test because its purpose is to verify actual processing, retries, and failed-job retention.
 
 ### Run tests
 
 Start Redis:
 
 ```bash
-docker compose up -d redis
+docker compose up -d
 ```
 
-Run the tests:
+Run the test suite:
 
 ```bash
 pnpm test
@@ -408,6 +448,12 @@ Run tests in watch mode:
 
 ```bash
 pnpm test:watch
+```
+
+Run only HTTP endpoint tests:
+
+```bash
+pnpm exec vitest run tests/health.test.ts tests/jobs.test.ts
 ```
 
 ### Test structure
@@ -426,27 +472,30 @@ tests/
 | Test | What it verifies |
 |---|---|
 | `app.test.ts` | Express application initialization and basic routing |
-| `health.test.ts` | Application health and Redis connectivity |
-| `jobs.test.ts` | Job submission endpoint and response |
-| `job-lifecycle.test.ts` | Successful processing, retries, final failure and failed-job inspection |
+| `health.test.ts` | Redis health responses |
+| `jobs.test.ts` | Job submission, validation, error handling, and job inspection |
+| `job-lifecycle.test.ts` | Successful processing, retries, final failure, and failed-job inspection |
 
 ### Testing boundaries
 
-**Endpoint tests**
+**HTTP endpoint tests**
 
 Use Supertest to send real HTTP requests to the Express application.
 
 Test:
-- Health endpoint responses.
+
 - Redis health endpoint responses.
 - Job submission.
-- Invalid requests, if request validation is implemented.
+- Request validation.
+- Job inspection.
+- Queue errors and HTTP error responses.
 
 **Queue lifecycle test**
 
 Use a dedicated test queue and real Redis.
 
 Verify:
+
 1. Five jobs are added.
 2. Four normal jobs complete.
 3. The poison message fails.
@@ -456,15 +505,16 @@ Verify:
 
 Use a separate test queue name and clean up test jobs afterward. Never let tests accidentally operate on the demonstration queue.
 
-### Important testing detail
+### Testing boundaries explained
 
 A successful producer response does not prove that a job was processed.
 
-The HTTP endpoint and the queue lifecycle must be tested independently.
+The HTTP endpoint and the queue lifecycle must be tested independently:
+
+- HTTP tests verify the API contract.
+- Lifecycle tests verify actual BullMQ behavior.
 
 ## Scripts
-
-The project should expose these basic commands:
 
 | Command | Purpose |
 |---|---|
@@ -475,6 +525,8 @@ The project should expose these basic commands:
 | `pnpm test:watch` | Run tests in watch mode |
 | `pnpm typecheck` | Check TypeScript types |
 | `pnpm lint` | Run ESLint |
+| `pnpm format` | Format project files |
+| `pnpm format:check` | Check formatting |
 
 ## Not included
 
@@ -498,9 +550,9 @@ The goal is to understand and own the fundamentals before introducing additional
 
 ## Definition of done
 
-- [ ] Start the application and Redis using Docker Compose.
-- [ ] Check application health.
-- [ ] Check Redis connectivity.
+- [ ] Start Redis using Docker Compose.
+- [ ] Start Express and the worker locally.
+- [ ] Check Redis health.
 - [ ] Submit five jobs through Express.
 - [ ] Observe four successful jobs.
 - [ ] Observe the poison message fail on its first attempt.
@@ -508,6 +560,8 @@ The goal is to understand and own the fundamentals before introducing additional
 - [ ] Identify `delayed` between retry attempts.
 - [ ] Confirm the poison message reaches `failed`.
 - [ ] Inspect the retained failed job as the logical DLQ.
+- [ ] Verify the HTTP endpoint tests.
+- [ ] Verify the real Redis-backed lifecycle test.
 - [ ] Explain the difference between `waiting`, `active`, `delayed`, `completed`, and `failed`.
 
 **The objective is not simply to make a queue work. It is to understand what happens to a job from the moment it is produced until it is successfully processed or permanently fails.**
